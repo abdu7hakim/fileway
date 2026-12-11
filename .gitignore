@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-ssr/
+*.log
+.env
+.env.*
+.DS_Store
+
+fileway-backend/uploads/*
+fileway-backend/waydrop_uploads/*
+fileway-backend/waydrop-files.json
