@@ -16,12 +16,15 @@ const io = new Server(server, {
     cors: { origin: '*' }
 });
 
+const rooms = {};
+const codes = {};
+const roomCodeTtlMs = 40 * 1000;
+
 // Yuklangan fayllar saqlanadigan papka
 const uploadDir = process.env.UPLOAD_DIR || './uploads';
 if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
 }
-app.use('/uploads', express.static(uploadDir));
 
 const wayDropDir = path.join(__dirname, 'waydrop_uploads');
 if (!fs.existsSync(wayDropDir)) {
@@ -34,6 +37,100 @@ function getOriginalName(filename) {
     const safeName = path.posix.basename(filename.replace(/\\/g, '/'));
     return safeName && safeName !== '.' && safeName !== '..' ? safeName : 'file';
 }
+
+function requireRoom(req, res, next) {
+    const roomId = req.get('x-room-id') || req.query.roomId;
+    if (
+        typeof roomId !== 'string' ||
+        !Object.prototype.hasOwnProperty.call(rooms, roomId)
+    ) {
+        return res.status(400).json({ message: 'Xona ID noto‘g‘ri yoki ko‘rsatilmagan.' });
+    }
+
+    req.roomId = roomId;
+    return next();
+}
+
+app.post('/api/room/create', (req, res) => {
+    const requestedRoomId = req.body?.roomId;
+    if (
+        requestedRoomId !== undefined &&
+        (
+            typeof requestedRoomId !== 'string' ||
+            !Object.prototype.hasOwnProperty.call(rooms, requestedRoomId)
+        )
+    ) {
+        return res.status(400).json({ message: 'Xona ID noto‘g‘ri.' });
+    }
+
+    const activeCodes = Object.keys(codes);
+    if (activeCodes.length >= 10000) {
+        return res.status(503).json({ message: 'Hozircha yangi xona kodi yaratib bo‘lmaydi.' });
+    }
+
+    const roomId = requestedRoomId || crypto.randomUUID();
+    if (!requestedRoomId) {
+        rooms[roomId] = { files: [] };
+    }
+
+    let code;
+    do {
+        code = String(crypto.randomInt(0, 10000)).padStart(4, '0');
+    } while (Object.prototype.hasOwnProperty.call(codes, code));
+
+    const expiresAt = Date.now() + roomCodeTtlMs;
+    const codeToken = crypto.randomUUID();
+    codes[code] = {
+        roomId,
+        expiresAt,
+        token: codeToken,
+    };
+    setTimeout(() => {
+        if (codes[code]?.token === codeToken) {
+            delete codes[code];
+        }
+    }, roomCodeTtlMs);
+
+    return res.status(201).json({ code, roomId });
+});
+
+app.post('/api/room/join', (req, res) => {
+    const { code } = req.body || {};
+    if (typeof code !== 'string' || !/^\d{4}$/.test(code)) {
+        return res.status(400).json({ message: '4 xonali xona kodi noto‘g‘ri.' });
+    }
+
+    const roomCode = codes[code];
+    if (!roomCode || roomCode.expiresAt <= Date.now() || !rooms[roomCode.roomId]) {
+        if (roomCode) {
+            delete codes[code];
+        }
+        return res.status(400).json({ message: 'Xona kodi noto‘g‘ri yoki muddati tugagan.' });
+    }
+
+    return res.json({ roomId: roomCode.roomId });
+});
+
+io.on('connection', (socket) => {
+    socket.on('join_room', (roomId) => {
+        if (
+            typeof roomId === 'string' &&
+            Object.prototype.hasOwnProperty.call(rooms, roomId)
+        ) {
+            socket.join(roomId);
+        }
+    });
+});
+
+app.get('/uploads/:filename', requireRoom, (req, res) => {
+    const filename = getOriginalName(req.params.filename);
+    const room = rooms[req.roomId];
+    if (!room.files.some((file) => file.name === filename)) {
+        return res.status(404).json({ message: 'Fayl topilmadi.' });
+    }
+
+    return res.sendFile(path.resolve(uploadDir, req.roomId, filename));
+});
 
 function readWayDropFiles() {
     if (!fs.existsSync(wayDropManifestPath)) {
@@ -174,7 +271,10 @@ wayDropCleanupTimer.unref();
 // Multer sozlamalari (faylni qanday saqlash)
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
-        cb(null, uploadDir);
+        const roomUploadDir = path.join(uploadDir, req.roomId);
+        fs.mkdir(roomUploadDir, { recursive: true }, (error) => {
+            cb(error, roomUploadDir);
+        });
     },
     filename: (req, file, cb) => {
         cb(null, getOriginalName(file.originalname));
@@ -184,45 +284,41 @@ const regularUpload = multer({ storage: storage });
 
 
 // Fayl yuklash endpointi (Frontend shu yerga so'rov yuboradi)
-app.post('/api/upload', regularUpload.single('file'), (req, res) => {
+app.post('/api/upload', requireRoom, regularUpload.single('file'), (req, res) => {
     if (!req.file) {
         return res.status(400).json({ message: 'Fayl yuklanmadi' });
     }
-    io.emit('new_file', {
-        name: req.file.originalname,
-        size: req.file.size
-    });
+    const file = {
+        name: getOriginalName(req.file.originalname),
+        size: req.file.size,
+        date: new Date().toISOString(),
+    };
+    rooms[req.roomId].files.push(file);
+    io.to(req.roomId).emit('new_file', file);
     res.json({ 
         message: 'Fayl muvaffaqiyatli yuklandi', 
-        file: req.file 
+        file
     });
 });
 
 // Barcha yuklangan fayllar ro'yxatini olish
-app.get('/api/files', (req, res) => {
-    fs.readdir(uploadDir, (err, files) => {
-        if (err) return res.status(500).json({ message: 'Xatolik' });
-        
-        const fileList = files.map(filename => {
-            const stats = fs.statSync(path.join(uploadDir, filename));
-            return {
-                name: filename,
-                size: stats.size,
-                date: stats.birthtime
-            };
-        });
-        res.json(fileList);
-    });
+app.get('/api/files', requireRoom, (req, res) => {
+    return res.json(rooms[req.roomId].files);
 });
 
 // Faylni yuklab olish (Download)
-app.get('/api/download/:filename', (req, res) => {
-    const file = path.join(uploadDir, req.params.filename);
-    if (fs.existsSync(file)) {
-        res.download(file);
-    } else {
-        res.status(404).json({ message: 'Fayl topilmadi' });
+app.get('/api/download/:filename', requireRoom, (req, res) => {
+    const filename = getOriginalName(req.params.filename);
+    const room = rooms[req.roomId];
+    if (!room.files.some((file) => file.name === filename)) {
+        return res.status(404).json({ message: 'Fayl topilmadi' });
     }
+
+    const filePath = path.resolve(uploadDir, req.roomId, filename);
+    if (!fs.existsSync(filePath)) {
+        return res.status(404).json({ message: 'Fayl topilmadi' });
+    }
+    return res.download(filePath);
 });
 
 // Serverni ishga tushirish

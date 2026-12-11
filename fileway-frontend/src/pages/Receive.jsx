@@ -3,7 +3,10 @@ import axios from 'axios'
 import { Download, RefreshCw } from 'lucide-react'
 import { io } from 'socket.io-client'
 import toast from 'react-hot-toast'
+import { QRCodeSVG } from 'qrcode.react'
 import api, { API_BASE_URL } from '../services/api.js'
+import useReceiverRoom from '../hooks/useReceiverRoom.js'
+import { getRoomSession } from '../services/roomSession.js'
 import EmptyState from '../components/EmptyState.jsx'
 import Loader from '../components/Loader.jsx'
 import { getFileIcon, isImageFile } from '../utils/fileHelpers.js'
@@ -43,8 +46,8 @@ function normalizeFiles(data) {
   })
 }
 
-async function fetchFiles() {
-  const response = await api.get('/api/files')
+async function fetchFiles(roomId) {
+  const response = await api.get('/api/files', { params: { roomId } })
   return normalizeFiles(response.data)
 }
 
@@ -88,6 +91,8 @@ function FileImagePreview({ src }) {
 }
 
 function Receive() {
+  const roomId = getRoomSession()?.roomId
+  const receiverRoom = useReceiverRoom(true)
   const [files, setFiles] = useState([])
   const [isLoading, setIsLoading] = useState(true)
   const [loadingError, setLoadingError] = useState('')
@@ -99,18 +104,18 @@ function Receive() {
     setLoadingError('')
 
     try {
-      setFiles(await fetchFiles())
+      setFiles(await fetchFiles(roomId))
     } catch (error) {
       setLoadingError(getErrorMessage(error))
     } finally {
       setIsLoading(false)
     }
-  }, [])
+  }, [roomId])
 
   useEffect(() => {
     let isActive = true
 
-    fetchFiles()
+    fetchFiles(roomId)
       .then((receivedFiles) => {
         if (isActive) setFiles(receivedFiles)
       })
@@ -124,10 +129,13 @@ function Receive() {
     return () => {
       isActive = false
     }
-  }, [])
+  }, [roomId])
 
   useEffect(() => {
+    if (!roomId) return undefined
+
     const socket = io(API_BASE_URL)
+    socket.emit('join_room', roomId)
     const handleNewFile = () => {
       toast.success('📥 Yangi fayl qabul qilindi!')
       loadFiles()
@@ -139,7 +147,7 @@ function Receive() {
       socket.off('new_file', handleNewFile)
       socket.disconnect()
     }
-  }, [loadFiles])
+  }, [loadFiles, roomId])
 
   const downloadFile = async (file) => {
     setDownloadingFile(file.id)
@@ -148,7 +156,7 @@ function Receive() {
     try {
       const response = await api.get(
         `/api/download/${encodeURIComponent(file.name)}`,
-        { responseType: 'blob' },
+        { params: { roomId }, responseType: 'blob' },
       )
       const objectUrl = URL.createObjectURL(response.data)
       const link = document.createElement('a')
@@ -175,6 +183,43 @@ function Receive() {
           Backend serverga yuklangan fayllarni ko‘ring va yuklab oling.
         </p>
       </header>
+
+      <section
+        aria-label="Ulanish kodi"
+        className="mb-8 flex flex-col items-center gap-5 rounded-2xl border border-emerald-100 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-800 sm:flex-row sm:p-6"
+      >
+        {receiverRoom.code ? (
+          <div className="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-100">
+            <QRCodeSVG
+              value={receiverRoom.code}
+              size={144}
+              level="H"
+              title="Xonaga ulanish QR kodi"
+              className="h-36 w-36"
+            />
+          </div>
+        ) : (
+          <div className="flex h-36 w-36 items-center justify-center rounded-xl bg-slate-50 text-xs text-slate-500 dark:bg-slate-700">
+            {receiverRoom.isLoading ? 'Kod yangilanmoqda...' : 'QR kod yo‘q'}
+          </div>
+        )}
+        <div className="text-center sm:text-left">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            Yuboruvchi qurilmani ulang
+          </h2>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            QR kodni skanerlang yoki ushbu kodni yuboruvchiga bering.
+          </p>
+          <p className="mt-3 font-mono text-3xl font-extrabold tracking-[0.25em] text-emerald-700 dark:text-emerald-300">
+            {receiverRoom.code || '----'}
+          </p>
+          {receiverRoom.error && (
+            <p role="alert" className="mt-2 text-sm text-red-600">
+              {receiverRoom.error}
+            </p>
+          )}
+        </div>
+      </section>
 
       <section className="mt-8" aria-labelledby="received-files-heading">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -241,7 +286,7 @@ function Receive() {
                   <span className="flex shrink-0 items-center gap-2">
                     {isImageFile(file.name) && (
                       <FileImagePreview
-                        src={`${API_BASE_URL}/uploads/${encodeURIComponent(file.name)}`}
+                        src={`${API_BASE_URL}/uploads/${encodeURIComponent(file.name)}?roomId=${encodeURIComponent(roomId)}`}
                       />
                     )}
                     <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-blue-600">

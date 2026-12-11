@@ -1,0 +1,7 @@
+node_modules/
+uploads/*
+waydrop_uploads/*
+waydrop-files.json
+.env
+.env.*
+*.log

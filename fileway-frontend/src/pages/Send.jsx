@@ -4,6 +4,7 @@ import { useDropzone } from 'react-dropzone'
 import axios from 'axios'
 import toast from 'react-hot-toast'
 import { uploadFile } from '../services/api.js'
+import { getRoomSession } from '../services/roomSession.js'
 import Loader from '../components/Loader.jsx'
 import { getFileIcon, isImageFile } from '../utils/fileHelpers.js'
 
@@ -40,6 +41,7 @@ function formatFileSize(bytes) {
 }
 
 function Send() {
+  const roomId = getRoomSession()?.roomId
   const [files, setFiles] = useState([])
   const [notice, setNotice] = useState(null)
   const [uploadStates, setUploadStates] = useState({})
@@ -134,7 +136,7 @@ function Send() {
         }))
 
         try {
-          await uploadFile(file, (progress) => {
+          await uploadFile(file, roomId, (progress) => {
             setUploadStates((currentStates) => ({
               ...currentStates,
               [key]: { status: 'uploading', progress },
