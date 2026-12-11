@@ -17,9 +17,9 @@ const io = new Server(server, {
 });
 
 // Yuklangan fayllar saqlanadigan papka
-const uploadDir = path.join(__dirname, 'uploads');
+const uploadDir = process.env.UPLOAD_DIR || './uploads';
 if (!fs.existsSync(uploadDir)) {
-    fs.mkdirSync(uploadDir);
+    fs.mkdirSync(uploadDir, { recursive: true });
 }
 app.use('/uploads', express.static(uploadDir));
 
@@ -40,7 +40,8 @@ function readWayDropFiles() {
         return [];
     }
 
-    const files = JSON.parse(fs.readFileSync(wayDropManifestPath, 'utf8'));
+    const manifest = fs.readFileSync(wayDropManifestPath, 'utf8').replace(/^\uFEFF/, '');
+    const files = JSON.parse(manifest);
     if (!Array.isArray(files)) {
         throw new Error('WayDrop manifest faylida ro‘yxat bo‘lishi kerak.');
     }
@@ -225,7 +226,7 @@ app.get('/api/download/:filename', (req, res) => {
 });
 
 // Serverni ishga tushirish
-const PORT = 5000;
+const PORT = process.env.PORT || 5000;
 server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server http://0.0.0.0:${PORT} da ishlayapti`);
 });
